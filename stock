@@ -1,0 +1,76 @@
+import streamlit as st
+import yfinance as yf
+from openai import OpenAI
+import pandas as pd
+
+# --- 設定與介面 ---
+st.set_page_config(page_title="AI 股票分析大師", layout="wide")
+st.title("📊 AI 股票全方位分析工具")
+
+with st.sidebar:
+    st.header("設定中心")
+    api_key = st.text_input("OpenAI API Key", type="password")
+    # 讓使用者選擇分析深度
+    analysis_depth = st.select_slider("分析深度", options=["簡短摘要", "標準分析", "深度研究"])
+
+# --- 主要輸入區 ---
+col_input, col_status = st.columns([2, 1])
+with col_input:
+    stock_id = st.text_input("輸入股票代號 (美股如 AAPL, 台股如 2330.TW)", "2330.TW")
+
+# --- 核心邏輯 ---
+if st.button("生成分析報告"):
+    if not api_key:
+        st.warning("請在左側選單輸入 API Key 以利進行 AI 分析。")
+    else:
+        try:
+            with st.spinner('正在獲取最新市場數據...'):
+                # 抓取 1 年的數據來計算均線
+                stock = yf.Ticker(stock_id)
+                df = stock.history(period="1y")
+                
+                # 計算技術指標
+                df['MA20'] = df['Close'].rolling(window=20).mean()
+                df['MA60'] = df['Close'].rolling(window=60).mean()
+                
+                # 顯示資訊卡
+                info = stock.info
+                curr_price = info.get('currentPrice', 'N/A')
+                change = info.get('regularMarketChangePercent', 0)
+                
+                st.metric(label=f"{info.get('shortName', stock_id)} 目前股價", 
+                          value=f"{curr_price} {info.get('currency')}", 
+                          delta=f"{change:.2f}%")
+
+                # 顯示技術圖表
+                st.subheader("價格走勢與移動平均線 (20MA/60MA)")
+                st.line_chart(df[['Close', 'MA20', 'MA60']])
+
+                # 準備給 AI 的詳細 Context
+                data_context = f"""
+                股票: {info.get('longName')} ({stock_id})
+                目前價格: {curr_price}
+                52週區間: {info.get('fiftyTwoWeekLow')} - {info.get('fiftyTwoWeekHigh')}
+                本益比: {info.get('trailingPE')}
+                股價淨值比: {info.get('priceToBook')}
+                現金股利殖利率: {info.get('dividendYield', 0) * 100:.2f}%
+                移動平均線狀態: 當前股價 {'高於' if curr_price > df['MA20'].iloc[-1] else '低於'} 20日均線
+                分析深度要求: {analysis_depth}
+                """
+
+                # AI 分析
+                client = OpenAI(api_key=api_key)
+                response = client.chat.completions.create(
+                    model="gpt-4o",
+                    messages=[
+                        {"role": "system", "content": "你是一位精通基本面與技術面的量化交易員。請根據數據提供精確、不廢話的投資判斷。"},
+                        {"role": "user", "content": f"請針對以下數據進行{analysis_depth}：\n{data_context}"}
+                    ]
+                )
+
+                st.markdown("---")
+                st.subheader("🤖 AI 專業評估")
+                st.write(response.choices[0].message.content)
+                
+        except Exception as e:
+            st.error(f"分析失敗，請檢查代號是否正確。錯誤訊息: {e}")
